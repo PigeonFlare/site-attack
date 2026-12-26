@@ -909,6 +909,8 @@ font: 12px/1.45 Tahoma, Verdana, sans-serif; color: #111; background: #fff; bord
     st.setProperty('pointer-events', 'none');
     st.setProperty('visibility', 'visible');
     st.setProperty('z-index', 'auto');
+    st.setProperty('will-change', 'transform');
+    st.setProperty('contain', 'layout style');
     cloneLayer.appendChild(c);
     return c;
   }
@@ -998,11 +1000,9 @@ font: 12px/1.45 Tahoma, Verdana, sans-serif; color: #111; background: #fff; bord
         e.clone.style.setProperty('top', (e.homeY - e.hh) + 'px');
         e.clone.style.setProperty('visibility', 'visible');
       } else if (clonesThisFrame > 0 && performance.now() - frameStart > 8) {
-        hideOriginal(e);
         return;
       } else {
         clonesThisFrame++;
-        hideOriginal(e);
         e.clone = makeClone(el);
       }
       hideOriginal(e);
@@ -1010,7 +1010,10 @@ font: 12px/1.45 Tahoma, Verdana, sans-serif; color: #111; background: #fff; bord
     }
     let dx = e.x - e.homeX, dy = e.y - e.homeY;
     if (e.hitFlash > 0) { dx += rand(-3, 3); dy += rand(-3, 3); }
-    e.clone.style.setProperty('transform', `translate(${Math.round(dx)}px, ${Math.round(dy)}px)`);
+    dx = Math.round(dx); dy = Math.round(dy);
+    if (dx === e.tx && dy === e.ty) return;
+    e.tx = dx; e.ty = dy;
+    e.clone.style.setProperty('transform', `translate(${dx}px, ${dy}px)`);
   }
 
   function prepareClones(budget) {
@@ -1660,6 +1663,7 @@ font: 12px/1.45 Tahoma, Verdana, sans-serif; color: #111; background: #fff; bord
         if (countdown <= 0 && mode === 'elements' && holdT < 2.5 && firstHalf.some(sp => !sp.clone && sp.el.isConnected)) { holdT += dt; countdown = 0.001; }
         if (countdown <= 0) {
           countdown = 0;
+          setBaseFrame();
           if (mode === 'elements') {
             firstHalf.forEach(sp => { sp.r = sp.el.isConnected ? sp.el.getBoundingClientRect() : null; });
             firstHalf = firstHalf.filter(sp => sp.r && sp.r.width >= 4 && sp.r.height >= 4 || (sp.clone && sp.clone.remove(), false));
@@ -2108,7 +2112,6 @@ font: 12px/1.45 Tahoma, Verdana, sans-serif; color: #111; background: #fff; bord
       } else if (e.kind === 'necessary' && d < e.r + p.r) {
         p.x += nx * 2; p.y += ny * 2;
       }
-      if (e.el) moveElement(e);
     }
 
     for (let i = 0; i < enemies.length; i++) {
@@ -2117,13 +2120,31 @@ font: 12px/1.45 Tahoma, Verdana, sans-serif; color: #111; background: #fff; bord
       for (let j = i + 1; j < enemies.length; j++) {
         const b = enemies[j];
         if (b.spawnT > 0) continue;
-        const dx = b.x - a.x, dy = b.y - a.y, d = hyp(dx, dy), min = (a.r + b.r) * 0.8 + (a.el || b.el ? (a.kind === 'shooter' && b.kind === 'shooter' ? 60 : 24) : 0);
-        if (d > 0 && d < min) {
+        const dx = b.x - a.x, dy = b.y - a.y, min = (a.r + b.r) * 0.8 + (a.el || b.el ? (a.kind === 'shooter' && b.kind === 'shooter' ? 60 : 24) : 0);
+        const dd = dx * dx + dy * dy;
+        if (dd > 0 && dd < min * min) {
+          const d = Math.sqrt(dd);
           const push = (min - d) / 2, ux = dx / d, uy = dy / d;
-          a.x -= ux * push; a.y -= uy * push;
-          b.x += ux * push; b.y += uy * push;
+          if (a.el && b.el) {
+            a.sx = (a.sx || 0) - ux * push; a.sy = (a.sy || 0) - uy * push;
+            b.sx = (b.sx || 0) + ux * push; b.sy = (b.sy || 0) + uy * push;
+          } else {
+            a.x -= ux * push; a.y -= uy * push;
+            b.x += ux * push; b.y += uy * push;
+          }
         }
       }
+    }
+    for (const e of enemies) {
+      if (!e.el || e.dead || (e.spawnT > 0 && e.clone)) continue;
+      const s = hyp(e.sx || 0, e.sy || 0);
+      if (s > 0) {
+        const k = Math.min(dt * 6, 150 * dt / s);
+        e.x = clamp(e.x + e.sx * k, Math.min(e.r, W / 2), Math.max(W - e.r, W / 2));
+        e.y = clamp(e.y + e.sy * k, Math.min(e.r + 14, H / 2), Math.max(H - e.r, H / 2));
+        e.sx = e.sy = 0;
+      }
+      moveElement(e);
     }
   }
 
@@ -2757,6 +2778,7 @@ font: 12px/1.45 Tahoma, Verdana, sans-serif; color: #111; background: #fff; bord
       slowT = raw > 0.045 ? slowT + raw : Math.max(0, slowT - raw * 0.5);
       if (slowT > 3) { lowFx = true; resize(); }
     }
+    adaptCap(raw);
     try {
       remeasureT -= dt;
       if (remeasureT <= 0) {
@@ -2809,7 +2831,34 @@ font: 12px/1.45 Tahoma, Verdana, sans-serif; color: #111; background: #fff; bord
     const touch = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
     if (cores <= 2 || mem <= 2) return 40;
     if (cores < 6 || mem < 4 || touch) return 70;
-    return cores >= 10 ? 150 : 110;
+    return cores >= 8 ? 250 : 160;
+  }
+
+  const CAP_MIN = 30, CAP_MAX = 600;
+  let pace = [], baseFrame = 1 / 60, capHold = 0;
+
+  function adaptCap(raw) {
+    if (mode !== 'elements' || difficulty !== 'hard' || state !== 'wave' || paused || raw > 0.2) { pace = []; return; }
+    pace.push(raw);
+    if (countdown > 0) return;
+    if (capHold > 0) { capHold -= raw; pace = []; return; }
+    if (pace.length < 30) return;
+    const avg = pace.reduce((a, b) => a + b, 0) / pace.length;
+    pace = [];
+    const alive = enemies.filter(e => !e.dead).length;
+    if (avg > baseFrame * 1.5) {
+      DIFF_MAX.hard = Math.min(DIFF_MAX.hard, Math.max(CAP_MIN, Math.floor(alive * 0.9)));
+      capHold = 3;
+    } else if (avg < baseFrame * 1.2 && reserve.length && alive >= DIFF_MAX.hard) {
+      DIFF_MAX.hard = Math.min(CAP_MAX, DIFF_MAX.hard + Math.max(10, Math.round(DIFF_MAX.hard * 0.25)));
+      capHold = 0.3;
+    }
+  }
+
+  function setBaseFrame() {
+    if (pace.length >= 20) baseFrame = clamp(pace.sort((a, b) => a - b)[pace.length >> 2], 1 / 60, 1 / 28);
+    pace = [];
+    capHold = 1;
   }
   let difficulty = 'medium';
 
