@@ -12,7 +12,7 @@ Turn any web page against you. Site Attack is a browser extension that lifts a p
 
 Then open any page, click the Site Attack cursor icon in the toolbar, pick a difficulty and press **Start attack**. Open the popup again at any time and press **End attack** to put the page back exactly how it was.
 
-Browsers don't let extensions run on their own pages (`chrome://`, `about:`), add-on stores or the built-in PDF viewer, so those can't be attacked. Pages drawn entirely on a canvas have no elements to grab, so you get cookie waves there instead.
+Browsers don't let extensions run on their own pages (`chrome://`, `about:`), add-on stores or the built-in PDF viewer, so those can't be attacked. To attack a local file, turn on **Allow access to file URLs** under Site Attack's details in `chrome://extensions`. Pages drawn entirely on a canvas have no elements to grab, so you get cookie waves there instead.
 
 ## How to play
 

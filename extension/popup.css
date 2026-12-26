@@ -31,3 +31,20 @@ label { display: block; margin-bottom: 6px; }
 #clist li span.hard { color: #c62828; font-weight: bold; }
 .help { margin: 0; color: #777; font-size: 11px; }
 button:disabled { color: #999; cursor: default; border-color: #bbb; background: #eee; }
+@media (prefers-color-scheme: dark) {
+  body { color: #e4e8ef; background: linear-gradient(#22262e, #191c22); }
+  h1, #conq summary, button.link { color: #8fb4ff; }
+  button.link:hover { color: #b8d0ff; }
+  #msg.bad { color: #ff8a80; }
+  #conq { background: #1f232a; border-color: #3a4352; }
+  #clist li { border-top-color: #333b48; }
+  #clist li span:last-child, #clist .none, .help { color: #9aa3b2; }
+  #clist li span.easy { color: #81c784; }
+  #clist li span.medium { color: #ffb74d; }
+  #clist li span.hard { color: #ff8a80; }
+  button, #diff span { color: #e4e8ef; background: linear-gradient(#3a404b, #2c313a); border-color: #555e6d; }
+  button:hover { border-color: #8fb4ff; background: linear-gradient(#444b57, #343a44); }
+  #diff { border-color: #555e6d; }
+  #diff span { border-left-color: #555e6d; }
+  button:disabled { color: #7c8492; background: #2a2e35; border-color: #3a404b; }
+}

@@ -9,7 +9,8 @@
 
   const host = document.createElement('div');
   host.id = 'site-attack-host';
-  host.style.cssText = 'all:initial;position:fixed;inset:0;z-index:2147483647;display:block;';
+  host.style.cssText = 'all:initial;position:fixed;inset:0;z-index:2147483647;display:block;width:100vw;height:100vh;max-width:none;max-height:none;margin:0;padding:0;border:0;background:transparent;overflow:visible;color-scheme:normal;';
+  try { host.setAttribute('popover', 'manual'); } catch {}
   const root = host.attachShadow({ mode: 'closed' });
   const css = `:host { all: initial; }
 * { box-sizing: border-box; }
@@ -73,6 +74,8 @@ font: 12px/1.45 Tahoma, Verdana, sans-serif; color: #111; background: #fff; bord
 
   function resize() {
     weaponRect = null;
+    canvasRect = null;
+    lastDpr = window.devicePixelRatio || 1;
     W = window.innerWidth;
     H = window.innerHeight;
     const dpr = lowFx ? 1 : Math.min(2, window.devicePixelRatio || 1);
@@ -267,17 +270,22 @@ font: 12px/1.45 Tahoma, Verdana, sans-serif; color: #111; background: #fff; bord
 
   const CD_MAX = { swing: 0.42, shoot: 0.16, dash: 0.9 };
 
+  const cdEls = {}, cdShown = {};
+  let fadedShown = null;
   function updateWeaponUi() {
     for (const k in weaponBtns) {
-      const f = clamp(cds[k] / CD_MAX[k], 0, 1);
-      weaponBtns[k].querySelector('.cd').style.height = (f * 100).toFixed(1) + '%';
+      const h = (clamp(cds[k] / CD_MAX[k], 0, 1) * 100).toFixed(1) + '%';
+      if (cdShown[k] === h) continue;
+      cdShown[k] = h;
+      (cdEls[k] || (cdEls[k] = weaponBtns[k].querySelector('.cd'))).style.height = h;
     }
     const wb = weaponsEl;
     if (player && wb) {
       const r = weaponRect || (weaponRect = wb.getBoundingClientRect());
       const x0 = r.left - 10, x1 = r.right + 10, y0 = r.top - 10, y1 = r.bottom + 10;
       const near = (x, y, rr) => x + rr > x0 && x - rr < x1 && y + rr > y0 && y - rr < y1;
-      wb.classList.toggle('faded', near(player.x, player.y, player.r) || enemies.some(e => near(e.x, e.y, e.r)));
+      const faded = near(player.x, player.y, player.r) || enemies.some(e => !e.dead && near(e.x, e.y, e.r));
+      if (faded !== fadedShown) { fadedShown = faded; wb.classList.toggle('faded', faded); }
     }
   }
 
@@ -342,10 +350,13 @@ font: 12px/1.45 Tahoma, Verdana, sans-serif; color: #111; background: #fff; bord
   const mouse = { x: 0, y: 0, down: false, inside: false };
   const touch = { active: false, x: 0, y: 0, dashReq: false };
 
-  const GAME_KEYS = new Set(['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' ', '1', '2', '3', 'enter', 'n', 'escape', 'p']);
+  const GAME_KEYS = new Set(['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' ', '1', '2', '3', 'enter', 'n', 'escape', 'p', 'pageup', 'pagedown', 'home', 'end', 'tab']);
+  const panelFocused = () => { const a = root.activeElement; return !!(a && a.closest && a.closest('.panel')); };
   window.addEventListener('keydown', e => {
+    if (!running) return;
     const k = (e.key || '').toLowerCase();
     if (!GAME_KEYS.has(k)) return;
+    if ((k === 'enter' || k === ' ' || k === 'tab') && panelFocused()) { e.stopImmediatePropagation(); return; }
     e.preventDefault();
     e.stopImmediatePropagation();
     if (e.repeat && !['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' '].includes(k)) return;
@@ -357,6 +368,7 @@ font: 12px/1.45 Tahoma, Verdana, sans-serif; color: #111; background: #fff; bord
     if (k === '3') setWeapon('dash');
   }, { capture: true, signal: ac.signal });
   window.addEventListener('keyup', e => {
+    if (!running) return;
     const k = (e.key || '').toLowerCase();
     if (!GAME_KEYS.has(k)) return;
     e.preventDefault();
@@ -369,8 +381,9 @@ font: 12px/1.45 Tahoma, Verdana, sans-serif; color: #111; background: #fff; bord
     if (state === 'wave' && !paused) togglePause();
   }, sig);
 
+  let canvasRect = null;
   function canvasPos(e) {
-    const r = canvas.getBoundingClientRect();
+    const r = canvasRect || (canvasRect = canvas.getBoundingClientRect());
     return { x: e.clientX - r.left, y: e.clientY - r.top };
   }
   canvas.addEventListener('mousemove', e => { const p = canvasPos(e); mouse.x = p.x; mouse.y = p.y; mouse.inside = true; });
@@ -453,12 +466,33 @@ font: 12px/1.45 Tahoma, Verdana, sans-serif; color: #111; background: #fff; bord
   const moved = new Map();
   const saved = new Map();
 
-  function visibleAlpha(c) {
-    const m = c && c.match(/rgba?\(([^)]+)\)/);
-    if (!m) return 0;
-    const parts = m[1].split(/[ ,\/]+/).filter(Boolean);
-    return parts.length > 3 ? parseFloat(parts[3]) : 1;
+  const colorCache = new Map();
+  let colorCtx = null;
+  function parseColor(c) {
+    if (!c || c === 'transparent' || c === 'none') return [0, 0, 0, 0];
+    let v = colorCache.get(c);
+    if (v) return v;
+    const m = /^rgba?\(([^)]+)\)$/.exec(c);
+    if (m) {
+      const p = m[1].split(/[ ,\/]+/).filter(Boolean).map(parseFloat);
+      v = [p[0] || 0, p[1] || 0, p[2] || 0, p.length > 3 ? p[3] : 1];
+    } else {
+      try {
+        if (!colorCtx) { const cv = document.createElement('canvas'); cv.width = cv.height = 1; colorCtx = cv.getContext('2d', { willReadFrequently: true }); }
+        colorCtx.clearRect(0, 0, 1, 1);
+        colorCtx.fillStyle = '#000';
+        colorCtx.fillStyle = c;
+        colorCtx.fillRect(0, 0, 1, 1);
+        const d = colorCtx.getImageData(0, 0, 1, 1).data;
+        v = [d[0], d[1], d[2], d[3] / 255];
+      } catch { v = [0, 0, 0, 1]; }
+    }
+    if (colorCache.size > 400) colorCache.clear();
+    colorCache.set(c, v);
+    return v;
   }
+
+  const visibleAlpha = c => parseColor(c)[3];
 
   function looksLikeBox(cs) {
     if (visibleAlpha(cs.backgroundColor) > 0.08) return true;
@@ -556,7 +590,6 @@ font: 12px/1.45 Tahoma, Verdana, sans-serif; color: #111; background: #fff; bord
     const vw = window.innerWidth, vh = window.innerHeight, area = vw * vh;
     const rects = new Map(), lists = new Map();
     const rectOf = el => { let r = rects.get(el); if (!r) { r = el.getBoundingClientRect(); rects.set(el, r); } return r; };
-    const inView = r => r.left >= -2 && r.top >= -2 && r.right <= vw + 2 && r.bottom <= vh + 2;
     const RICH = 'img, svg, picture, button, input, select, textarea, [role="button"]';
     const bgs = new Map();
     const pageBg = (() => {
@@ -570,17 +603,28 @@ font: 12px/1.45 Tahoma, Verdana, sans-serif; color: #111; background: #fff; bord
       if (!el) return pageBg;
       if (bgs.has(el)) return bgs.get(el);
       const cs = getComputedStyle(el);
-      const b = visibleAlpha(cs.backgroundColor) > 0.5 ? hexRgb(cs.backgroundColor) : backdrop(upEl(el));
+      const b = cs.backgroundImage && cs.backgroundImage !== 'none' ? null : visibleAlpha(cs.backgroundColor) > 0.5 ? hexRgb(cs.backgroundColor) : backdrop(upEl(el));
       bgs.set(el, b);
       return b;
     }
-    const differs = (c, bg, min) => !/rgba?\(/.test(c) ? !!c && c !== 'transparent' : visibleAlpha(c) > 0.15 && Math.max(...hexRgb(c).map((v, i) => Math.abs(v - bg[i]))) > min;
+    const differs = (c, bg, min) => visibleAlpha(c) > 0.15 && (!bg || Math.max(...hexRgb(c).map((v, i) => Math.abs(v - bg[i]))) > min);
     function visibleBox(el, cs) {
       const bg = backdrop(upEl(el));
       if (cs.backgroundImage && cs.backgroundImage !== 'none') return true;
       if (differs(cs.backgroundColor, bg, 22)) return true;
       const sides = ['Top', 'Right', 'Bottom', 'Left'].filter(sd => parseFloat(cs['border' + sd + 'Width']) > 0 && cs['border' + sd + 'Style'] !== 'none' && differs(cs['border' + sd + 'Color'], bg, 22)).length;
       return sides >= 3;
+    }
+    function pseudoGlyph(el) {
+      try {
+        for (const pe of ['::before', '::after']) {
+          const ps = getComputedStyle(el, pe);
+          const c = ps.content;
+          if (!c || c === 'none' || c === 'normal' || c === '""' || c === "''") continue;
+          if (differs(ps.color, backdrop(el), 30) || (ps.backgroundImage && ps.backgroundImage !== 'none')) return true;
+        }
+      } catch {}
+      return false;
     }
     const minArea = Math.max(4000, area * 0.005), minW = Math.max(40, vw * 0.03), minH = Math.max(24, vh * 0.03);
     const small = r => r.width * r.height < minArea || r.width < minW || r.height < minH;
@@ -601,9 +645,15 @@ font: 12px/1.45 Tahoma, Verdana, sans-serif; color: #111; background: #fff; bord
       lists.set(p, list);
       return list;
     }
+    const fitCache = new Map();
     function fits(p, r) {
+      let v = fitCache.get(p);
+      if (v === undefined) { v = fitsRaw(p, r); fitCache.set(p, v); }
+      return v;
+    }
+    function fitsRaw(p, r) {
       if (r.width * r.height > area * 0.2 || r.height > vh * 0.6 || (r.width > vw * 0.7 && r.height > 110 && !isSearchBar(p))) return false;
-      if (visFrac(r) < 0.35) return false;
+      if (visFrac(r) < 0.2) return false;
       const cs = getComputedStyle(p);
       return !(cs.position === 'fixed' && r.width * r.height > area * 0.1);
     }
@@ -626,10 +676,11 @@ font: 12px/1.45 Tahoma, Verdana, sans-serif; color: #111; background: #fff; bord
       const text = !media && hasOwnText(el);
       if (!media && !control && !text && el.childElementCount) continue;
       const r = rectOf(el);
-      if (r.width < 8 || r.height < 8 || !inView(r)) continue;
+      if (r.width < 8 || r.height < 8 || visFrac(r) < 0.5) continue;
       const cs = getComputedStyle(el);
       if (cs.visibility !== 'visible' || parseFloat(cs.opacity) < 0.1 || cs.display === 'none') continue;
-      if (!media && !control && !text && (r.width < 16 || r.height < 12 || !visibleBox(el, cs))) continue;
+      const glyph = !media && !control && !text && !el.childElementCount && (r.width < 16 || r.height < 12 || !visibleBox(el, cs)) && pseudoGlyph(el);
+      if (!media && !control && !text && !glyph && (r.width < 16 || r.height < 12 || !visibleBox(el, cs))) continue;
       if (text && !differs(cs.color, backdrop(el), 40)) continue;
       if (control && !text && !el.childElementCount && !visibleBox(el, cs)) continue;
       leaves++;
@@ -655,7 +706,27 @@ font: 12px/1.45 Tahoma, Verdana, sans-serif; color: #111; background: #fff; bord
       outSet.add(el);
       for (let p = upEl(el); p; p = upEl(p)) anc.add(p);
     }
-    out.push(...groupSmall(smalls, vw, vh, small));
+    const big = out.slice(), bigSet = new Set(big), bigAnc = new Set();
+    for (const el of big) for (let p = upEl(el); p; p = upEl(p)) bigAnc.add(p);
+    const { groups, leftovers } = groupSmall(smalls, vw, vh, small);
+    const groupAnc = new Set();
+    for (const g of groups) for (const m of g.members) for (let p = upEl(m); p; p = upEl(p)) groupAnc.add(p);
+    const holders = new Map();
+    for (const u of leftovers) {
+      for (let p = upEl(u.el); p && p !== document.body && p !== document.documentElement; p = upEl(p)) {
+        if (bigAnc.has(p) || bigSet.has(p) || groupAnc.has(p)) break;
+        const r = rectOf(p);
+        if (!fits(p, r)) break;
+        if (!small(r)) { holders.set(p, r); break; }
+      }
+    }
+    const hs = [...holders].sort((a, b) => b[1].width * b[1].height - a[1].width * a[1].height), hSet = new Set();
+    for (const [el] of hs) {
+      let inside = false;
+      for (let p = upEl(el); p && !inside; p = upEl(p)) inside = hSet.has(p);
+      if (!inside) { hSet.add(el); out.push(el); }
+    }
+    out.push(...groups);
     for (let i = out.length - 1; i > 0; i--) { const j = (Math.random() * (i + 1)) | 0; [out[i], out[j]] = [out[j], out[i]]; }
     return out;
   }
@@ -704,11 +775,41 @@ font: 12px/1.45 Tahoma, Verdana, sans-serif; color: #111; background: #fff; bord
     return cs;
   }
 
-  function copySvgStyles(src, dst) {
+  const SVG_PROPS = 'fill fill-opacity fill-rule stroke stroke-width stroke-opacity stroke-linecap stroke-linejoin stroke-dasharray stroke-dashoffset stroke-miterlimit opacity color display visibility clip-path clip-rule mask filter marker-start marker-mid marker-end paint-order stop-color stop-opacity font-family font-size font-weight font-style letter-spacing text-anchor dominant-baseline transform transform-origin transform-box vector-effect shape-rendering'.split(' ');
+  const SVG_ROOT_PROPS = SVG_PROPS.concat('width height min-width min-height max-width max-height vertical-align margin-top margin-right margin-bottom margin-left position top right bottom left flex-grow flex-shrink flex-basis align-self order overflow box-sizing border-top-left-radius border-top-right-radius border-bottom-right-radius border-bottom-left-radius background-color'.split(' '));
+  function copySvgStyles(src, dst, rootLevel) {
     const cs = getComputedStyle(src);
-    for (let i = 0; i < cs.length; i++) dst.style.setProperty(cs[i], cs.getPropertyValue(cs[i]));
+    for (const p of rootLevel ? SVG_ROOT_PROPS : SVG_PROPS) {
+      const v = cs.getPropertyValue(p);
+      if (v) dst.style.setProperty(p, v);
+    }
     const sk = src.children, dk = dst.children;
-    for (let i = 0; i < sk.length && i < dk.length; i++) copySvgStyles(sk[i], dk[i]);
+    for (let i = 0; i < sk.length && i < dk.length; i++) copySvgStyles(sk[i], dk[i], false);
+  }
+  function inlineSvgRefs(src, svg) {
+    const rootNode = src.getRootNode ? src.getRootNode() : document;
+    const find = id => { try { return (rootNode.getElementById ? rootNode.getElementById(id) : null) || document.getElementById(id); } catch { return null; } };
+    const have = new Set([...svg.querySelectorAll('[id]')].map(n => n.id));
+    let defs = null;
+    for (let round = 0; round < 3; round++) {
+      const html = svg.outerHTML, ids = new Set();
+      for (const m of html.matchAll(/url\((?:&quot;|["'])?#([^"')&]+)/g)) ids.add(m[1]);
+      for (const m of html.matchAll(/href="#([^"]+)"/g)) ids.add(m[1]);
+      let added = false;
+      for (const id of ids) {
+        if (have.has(id)) continue;
+        const ref = find(id);
+        have.add(id);
+        if (!ref || ref.namespaceURI !== SVG_NS) continue;
+        if (!defs) { defs = document.createElementNS(SVG_NS, 'defs'); svg.insertBefore(defs, svg.firstChild); }
+        const copy = ref.cloneNode(true);
+        copy.querySelectorAll('script, foreignObject').forEach(n => n.remove());
+        try { copySvgStyles(ref, copy, false); } catch {}
+        defs.appendChild(copy);
+        added = true;
+      }
+      if (!added) break;
+    }
   }
 
   function renderedChildren(el) {
@@ -730,7 +831,8 @@ font: 12px/1.45 Tahoma, Verdana, sans-serif; color: #111; background: #fff; bord
     if (src.namespaceURI === SVG_NS) {
       const svg = src.cloneNode(true);
       svg.querySelectorAll('script, foreignObject').forEach(n => n.remove());
-      copySvgStyles(src, svg);
+      copySvgStyles(src, svg, tag === 'svg');
+      if (tag === 'svg') { try { inlineSvgRefs(src, svg); } catch {} }
       return svg;
     }
     if (src.namespaceURI !== 'http://www.w3.org/1999/xhtml') return null;
@@ -741,7 +843,7 @@ font: 12px/1.45 Tahoma, Verdana, sans-serif; color: #111; background: #fff; bord
       try { dst.setAttribute(a.name, a.value); } catch {}
     }
     const cs = copyStyles(src, dst, parentCs);
-    if ((tag === 'input' || tag === 'textarea' || tag === 'select') && src.value) {
+    if ((tag === 'input' || tag === 'textarea') && src.value) {
       try { dst.value = src.value; } catch {}
     }
     if (tag === 'img' && src.currentSrc) dst.setAttribute('src', src.currentSrc);
@@ -751,6 +853,7 @@ font: 12px/1.45 Tahoma, Verdana, sans-serif; color: #111; background: #fff; bord
       if (c) dst.appendChild(c);
       if (budget.n <= 0) break;
     }
+    if (tag === 'select') { try { dst.selectedIndex = src.selectedIndex; } catch {} }
     return dst;
   }
 
@@ -873,7 +976,17 @@ font: 12px/1.45 Tahoma, Verdana, sans-serif; color: #111; background: #fff; bord
       best.g.push(u);
       best.L = Math.min(best.L, u.r.left); best.T = Math.min(best.T, u.r.top); best.R = Math.max(best.R, u.r.right); best.B = Math.max(best.B, u.r.bottom);
     }
-    return groups.map(q => elementGroup(q.g.map(x => x.el)));
+    return { groups: groups.map(q => elementGroup(q.g.map(x => x.el))), leftovers: smalls.filter(u => !used.has(u) && !groups.some(q => q.g.includes(u))) };
+  }
+
+  function hideOriginal(e) {
+    if (e.hidOrig) return;
+    e.hidOrig = true;
+    for (const m of e.el.members || [e.el]) {
+      if (!m.style) continue;
+      if (!moved.has(m)) moved.set(m, Object.assign(snapStyle(m), { clones: [] }));
+      setHidden(m, moved.get(m));
+    }
   }
 
   function moveElement(e) {
@@ -881,17 +994,19 @@ font: 12px/1.45 Tahoma, Verdana, sans-serif; color: #111; background: #fff; bord
     if (!e.clone) {
       if (e.preClone && e.preClone.isConnected) {
         e.clone = e.preClone;
+        e.clone.style.setProperty('left', (e.homeX - e.hw) + 'px');
+        e.clone.style.setProperty('top', (e.homeY - e.hh) + 'px');
         e.clone.style.setProperty('visibility', 'visible');
+      } else if (clonesThisFrame > 0 && performance.now() - frameStart > 8) {
+        hideOriginal(e);
+        return;
       } else {
-        if (clonesThisFrame > 0 && performance.now() - frameStart > 8) return;
         clonesThisFrame++;
+        hideOriginal(e);
         e.clone = makeClone(el);
       }
-      for (const m of el.members || [el]) {
-        if (!moved.has(m)) moved.set(m, { visibility: [m.style.getPropertyValue('visibility'), m.style.getPropertyPriority('visibility')], clones: [] });
-        moved.get(m).clones.push(e.clone);
-        m.style.setProperty('visibility', 'hidden', 'important');
-      }
+      hideOriginal(e);
+      for (const m of el.members || [el]) if (moved.has(m)) moved.get(m).clones.push(e.clone);
     }
     let dx = e.x - e.homeX, dy = e.y - e.homeY;
     if (e.hitFlash > 0) { dx += rand(-3, 3); dy += rand(-3, 3); }
@@ -907,11 +1022,32 @@ font: 12px/1.45 Tahoma, Verdana, sans-serif; color: #111; background: #fff; bord
     }
   }
 
+  function snapStyle(el) {
+    return { attr: el.getAttribute('style'), after: null, v: [el.style.getPropertyValue('visibility'), el.style.getPropertyPriority('visibility')], o: [el.style.getPropertyValue('opacity'), el.style.getPropertyPriority('opacity')] };
+  }
+
+  function setHidden(el, rec) {
+    el.style.setProperty('visibility', 'hidden', 'important');
+    el.style.setProperty('opacity', '0', 'important');
+    rec.after = el.getAttribute('style');
+  }
+
+  function restoreStyle(el, rec) {
+    if (el.getAttribute('style') === rec.after) {
+      if (rec.attr === null) el.removeAttribute('style'); else el.setAttribute('style', rec.attr);
+      return;
+    }
+    const [v, pr] = rec.v;
+    if (v) el.style.setProperty('visibility', v, pr); else el.style.removeProperty('visibility');
+    const [o, opr] = rec.o || ['', ''];
+    if (o) el.style.setProperty('opacity', o, opr); else el.style.removeProperty('opacity');
+    if (rec.attr === null && el.getAttribute('style') === '') el.removeAttribute('style');
+  }
+
   function restoreElements() {
     for (const [el, orig] of moved) {
       orig.clones.forEach(c => c.remove());
-      const [v, pr] = orig.visibility;
-      if (v) el.style.setProperty('visibility', v, pr); else el.style.removeProperty('visibility');
+      try { restoreStyle(el, orig); } catch {}
     }
     moved.clear();
     for (const e of enemies) e.clone = null;
@@ -962,8 +1098,7 @@ font: 12px/1.45 Tahoma, Verdana, sans-serif; color: #111; background: #fff; bord
   function restoreObstacles() {
     for (const [el, info] of saved) {
       if (!info.broken) continue;
-      el.style.setProperty('visibility', info.value, info.priority);
-      if (!info.value) el.style.removeProperty('visibility');
+      try { restoreStyle(el, info); } catch {}
       info.broken = false;
     }
     obstacles = [];
@@ -983,9 +1118,9 @@ font: 12px/1.45 Tahoma, Verdana, sans-serif; color: #111; background: #fff; bord
   }
 
   function breakObstacle(o) {
-    if (!saved.has(o.el)) saved.set(o.el, { value: o.el.style.getPropertyValue('visibility'), priority: o.el.style.getPropertyPriority('visibility'), broken: false });
+    if (!saved.has(o.el) || !saved.get(o.el).broken) saved.set(o.el, Object.assign(snapStyle(o.el), { broken: false }));
     saved.get(o.el).broken = true;
-    o.el.style.setProperty('visibility', 'hidden', 'important');
+    setHidden(o.el, saved.get(o.el));
     for (let i = 0; i < 28; i++) {
       const x = o.x + rand(0, o.w), y = o.y + rand(0, o.h);
       const a = rand(0, Math.PI * 2), sp = rand(40, 200);
@@ -1145,6 +1280,7 @@ font: 12px/1.45 Tahoma, Verdana, sans-serif; color: #111; background: #fff; bord
 
   function startWave() {
     if (state !== 'idle') return;
+    won = false;
     waveInfo = waveParams(wave);
     if (mode === 'elements') {
       restoreElements();
@@ -1204,6 +1340,7 @@ font: 12px/1.45 Tahoma, Verdana, sans-serif; color: #111; background: #fff; bord
       SND.clear();
       score += 500;
       const site = location.hostname.replace(/^www\./, '') || 'local file';
+      won = true;
       if (hasChrome) { try { chrome.runtime.sendMessage({ cc: 'conquered', host: site, difficulty }).catch(() => {}); } catch {} }
       floaters.push({ x: W / 2, y: H * 0.35, text: `${site.toUpperCase()} CONQUERED  +500`, color: '#1f8a17', life: 2.4, max: 2.4, big: true });
       updateBadge();
@@ -1523,7 +1660,10 @@ font: 12px/1.45 Tahoma, Verdana, sans-serif; color: #111; background: #fff; bord
         if (countdown <= 0 && mode === 'elements' && holdT < 2.5 && firstHalf.some(sp => !sp.clone && sp.el.isConnected)) { holdT += dt; countdown = 0.001; }
         if (countdown <= 0) {
           countdown = 0;
-          if (mode === 'elements') firstHalf.forEach(sp => { sp.r = sp.el.getBoundingClientRect(); });
+          if (mode === 'elements') {
+            firstHalf.forEach(sp => { sp.r = sp.el.isConnected ? sp.el.getBoundingClientRect() : null; });
+            firstHalf = firstHalf.filter(sp => sp.r && sp.r.width >= 4 && sp.r.height >= 4 || (sp.clone && sp.clone.remove(), false));
+          }
           firstHalf.forEach(sp => { const e = spawn({ ...sp, quiet: true }); if (e) e.group = 1; });
           firstHalf = [];
           SND.wave();
@@ -2364,8 +2504,7 @@ font: 12px/1.45 Tahoma, Verdana, sans-serif; color: #111; background: #fff; bord
     if (m) { const n = parseInt(m[1], 16); return [n >> 16, (n >> 8) & 255, n & 255]; }
     m = /^#([0-9a-f]{3})$/i.exec(c);
     if (m) return m[1].split('').map(h => parseInt(h + h, 16));
-    m = /rgba?\(([^)]+)\)/.exec(c);
-    if (m) return m[1].split(',').slice(0, 3).map(v => parseFloat(v));
+    if (c) return parseColor(c).slice(0, 3);
     return [255, 255, 255];
   }
   function glowSprite(color) {
@@ -2585,11 +2724,25 @@ font: 12px/1.45 Tahoma, Verdana, sans-serif; color: #111; background: #fff; bord
     }
   }
 
-  let running = false;
+  let running = false, won = false, orphanTimer = 0, fontFace = null, errCount = 0, lastDpr = window.devicePixelRatio || 1;
   let last = performance.now();
   let rafId = 0;
   let remeasureT = 0;
-  const savedOverflow = { html: '', body: '' };
+  const savedOverflow = { html: null, body: null };
+  function lockScroll(el) {
+    const rec = { attr: el.getAttribute('style'), v: [el.style.getPropertyValue('overflow'), el.style.getPropertyPriority('overflow')], after: null };
+    el.style.setProperty('overflow', 'hidden', 'important');
+    rec.after = el.getAttribute('style');
+    return rec;
+  }
+  function unlockScroll(el, rec) {
+    if (!rec) return;
+    try {
+      if (el.getAttribute('style') === rec.after) { if (rec.attr === null) el.removeAttribute('style'); else el.setAttribute('style', rec.attr); return; }
+      const [v, pr] = rec.v;
+      if (v) el.style.setProperty('overflow', v, pr); else el.style.removeProperty('overflow');
+    } catch {}
+  }
 
   let frameStart = 0, clonesThisFrame = 0, loopErr = false;
 
@@ -2601,19 +2754,25 @@ font: 12px/1.45 Tahoma, Verdana, sans-serif; color: #111; background: #fff; bord
     const dt = Math.min(0.05, raw);
     last = now;
     if (!lowFx && raw < 0.2) {
-      slowT = raw > 0.028 ? slowT + raw : Math.max(0, slowT - raw * 0.5);
+      slowT = raw > 0.045 ? slowT + raw : Math.max(0, slowT - raw * 0.5);
       if (slowT > 3) { lowFx = true; resize(); }
     }
-    remeasureT -= dt;
-    if (remeasureT <= 0) { remeasureT = 1; measureObstacles(); }
     try {
+      remeasureT -= dt;
+      if (remeasureT <= 0) {
+        remeasureT = 1;
+        if ((window.devicePixelRatio || 1) !== lastDpr) resize();
+        measureObstacles();
+      }
       update(dt);
       render();
       updateWeaponUi();
+      errCount = 0;
     } catch (err) {
       if (!loopErr) { loopErr = true; console.warn('Site Attack:', err); }
+      if (++errCount > 90) { end(); return; }
     }
-    rafId = requestAnimationFrame(frame);
+    if (running) rafId = requestAnimationFrame(frame);
   }
 
   async function loadFont() {
@@ -2626,6 +2785,8 @@ font: 12px/1.45 Tahoma, Verdana, sans-serif; color: #111; background: #fff; bord
       for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
       const face = new FontFace('CCSilk', buf);
       await face.load();
+      if (!running && state === 'ended') return;
+      fontFace = face;
       document.fonts.add(face);
     } catch {}
   }
@@ -2654,14 +2815,27 @@ font: 12px/1.45 Tahoma, Verdana, sans-serif; color: #111; background: #fff; bord
 
   function start(opts) {
     if (running) return status();
+    if (state === 'ended') return status();
+    try {
+      return startGame(opts);
+    } catch (err) {
+      console.warn('Site Attack:', err);
+      try { restoreElements(); restoreObstacles(); } catch {}
+      running = false;
+      state = 'ended';
+      cancelAnimationFrame(rafId);
+      cleanup();
+      return { running: false, error: String(err && err.message || err) };
+    }
+  }
+
+  function startGame(opts) {
     if (opts && typeof opts.sound === 'boolean') prefs.sound = opts.sound;
     mode = opts && opts.mode === 'elements' ? 'elements' : 'cookies';
     if (opts && DIFF_MAX[opts.difficulty]) difficulty = opts.difficulty;
     pageDark = isPageDark();
-    savedOverflow.html = document.documentElement.style.overflow;
-    savedOverflow.body = document.body ? document.body.style.overflow : '';
-    document.documentElement.style.overflow = 'hidden';
-    if (document.body) document.body.style.overflow = 'hidden';
+    savedOverflow.html = lockScroll(document.documentElement);
+    savedOverflow.body = document.body ? lockScroll(document.body) : null;
     elementSpecs = [];
     if (mode === 'elements') {
       const found = detectEnemyElements();
@@ -2689,7 +2863,14 @@ font: 12px/1.45 Tahoma, Verdana, sans-serif; color: #111; background: #fff; bord
     }
     pageEls = mode === 'elements' ? [] : detectElements();
     document.documentElement.appendChild(host);
+    try { if (host.showPopover) host.showPopover(); } catch {}
     running = true;
+    orphanTimer = setInterval(() => {
+      let alive = false;
+      try { alive = !hasChrome || !!chrome.runtime.id; } catch {}
+      if (!alive) end();
+    }, 2000);
+    window.addEventListener('pageshow', ev => { if (ev.persisted) { lastBadge = ''; updateBadge(); } }, sig);
     resize();
     player = newPlayer();
     resetGame();
@@ -2707,24 +2888,30 @@ font: 12px/1.45 Tahoma, Verdana, sans-serif; color: #111; background: #fff; bord
     running = false;
     state = 'ended';
     cancelAnimationFrame(rafId);
-    restoreElements();
-    restoreObstacles();
+    try { restoreElements(); } catch (err) { console.warn('Site Attack:', err); }
+    try { restoreObstacles(); } catch (err) { console.warn('Site Attack:', err); }
     cleanup();
     return status();
   }
 
   function cleanup() {
     ac.abort();
+    clearInterval(orphanTimer);
+    try { if (host.hidePopover && host.matches(':popover-open')) host.hidePopover(); } catch {}
     host.remove();
-    document.documentElement.style.overflow = savedOverflow.html;
-    if (document.body) document.body.style.overflow = savedOverflow.body;
+    try { if (fontFace) document.fonts.delete(fontFace); } catch {}
+    try { if (audio) audio.close(); } catch {}
+    unlockScroll(document.documentElement, savedOverflow.html);
+    if (document.body) unlockScroll(document.body, savedOverflow.body);
+    savedOverflow.html = savedOverflow.body = null;
     if (hasChrome) { try { chrome.runtime.sendMessage({ cc: 'badge', text: '' }).catch(() => {}); } catch {} }
     if (hasChrome && chrome.runtime.onMessage) chrome.runtime.onMessage.removeListener(onMessage);
     window.__siteAttack = null;
   }
 
   function status() {
-    return { running, mode, state, wave, score, hp: player ? Math.ceil(player.hp) : 0, maxHp: player ? player.maxHp : 0, walls: obstacles.length, paused };
+    const left = mode === 'elements' ? enemies.filter(e => !e.dead).length + reserve.length + firstHalf.length : null;
+    return { running, mode, state, wave, score, hp: player ? Math.ceil(player.hp) : 0, maxHp: player ? player.maxHp : 0, walls: obstacles.length, paused, difficulty, won: mode === 'elements' && won, left };
   }
 
   function onMessage(msg, sender, reply) {
